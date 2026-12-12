@@ -2,6 +2,8 @@ package net.finmath.lch.initialmargin.swapclear.evaluation;
 
 
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NavigableMap;
@@ -30,6 +32,8 @@ import net.finmath.montecarlo.interestrate.LIBORModelMonteCarloSimulationModel;
 import net.finmath.stochastic.RandomVariable;
 import net.finmath.stochastic.Scalar;
 import net.finmath.time.FloatingpointDate;
+import net.finmath.time.businessdaycalendar.BusinessdayCalendar;
+import net.finmath.time.businessdaycalendar.BusinessdayCalendar.DateRollConvention;
 
 
 public class MarginValuationAdjustment {
@@ -43,6 +47,7 @@ public class MarginValuationAdjustment {
 	private static final LocalDateTime REFERENCE_DATE = ModelFactory.REFERENCE_DATE; 
 
 	private static final double NANOSECONDS_TO_SECONDS = 1E09;
+	private static final BusinessdayCalendar TARGET = SchemeStorage.getLocalCalendar(Currency.EUR);
 	
 	public static void main(String args[]) throws CalculationException {
 		
@@ -81,98 +86,129 @@ public class MarginValuationAdjustment {
 	
 	
 	
-	public static void getMVA(LocalPortfolio localPortfolio, ZeroRateModel zeroRateModel, LIBORModelMonteCarloSimulationModel liborModel, LocalDateTime startDate, int daysPerStep, double fundingSpread, InitialMargin type, boolean pathWiseEvaluation, boolean movingScenarioWindow) throws CalculationException {
-		System.out.println("Calculating Margin Valuation Adjustment Exact:");
-		String analysis = "Average";
-		if (pathWiseEvaluation) {
-			analysis = "Pathwise";
-		}
-		String window = "Fixed";
-		if (movingScenarioWindow) {
-			window = "Moving";
-		}
-		System.out.println("IM type: " + type.toString() + " | Evaluation: " + analysis + " | Scenarios: " + window);
+    @FunctionalInterface
+    interface MarginProfile {
+        RandomVariable at(LocalDateTime date) throws CalculationException;
+    }
 
-		RandomVariable mva = new RandomVariableFromDoubleArray(0.0);
-		LocalDateTime lastPaymentDate = FloatingpointDate.getDateFromFloatingPointDate(startDate, localPortfolio.getLastPaymentDate());
-		double time = 0.0;
-		double nextTime = 1/365.0; 
-		long startTime = System.nanoTime();
-		for (LocalDateTime date = startDate; date.isBefore(lastPaymentDate); date = date.plusDays(daysPerStep)) {
-			if (SchemeStorage.getLocalCalendar(Currency.EUR).isBusinessday(date.toLocalDate())) {
-				RandomVariable initialMargin;
-				switch (type) {
-				case BASE:
-					initialMargin = localPortfolio.getBaseInitialMargin(date, zeroRateModel, pathWiseEvaluation, movingScenarioWindow);
-					break;
-				case FLOOR:
-					initialMargin = localPortfolio.getFloorInitialMargin(date, zeroRateModel, pathWiseEvaluation, movingScenarioWindow);
-					break;
-				case PAIRS:
-					initialMargin = localPortfolio.getPairsInitialMargin(date, zeroRateModel, pathWiseEvaluation, movingScenarioWindow);
-					break;
-				default:
-					throw new IllegalArgumentException("Initial Margin type not defined.");
-				}
-				System.out.println("Initial Margin as of " + date +": " + initialMargin.getAverage());
-				// d(1/N^fd(t)) = 1/N^fd(t_i+1) - 1/N^fd(t_i)
-				RandomVariable fundingNumeraire = liborModel.getNumeraire(nextTime).mult(Math.exp((nextTime) * fundingSpread)).invert();
-				fundingNumeraire = fundingNumeraire.sub(liborModel.getNumeraire(time).mult(Math.exp(time * fundingSpread)).invert());
-				mva = mva.add(fundingNumeraire.mult(initialMargin));
-				time += daysPerStep/365.0;
-			}
-			nextTime += daysPerStep/365.0;
-		}
-		long endTime = System.nanoTime();
+    /**
+     * Pathwise funding cost in time-zero units. Take the average only after pairing each
+     * path's IM with the change in its own inverse funding numeraire. The spread is an
+     * annual decimal, and the cost includes the base rate under the spot numeraire.
+     * The start must be available as an IM observation. For simulations without a
+     * reference date, the supplied start is assumed to be time zero.
+     */
+    public static RandomVariable calculateMVA(LocalPortfolio portfolio, ZeroRateModel model,
+            LIBORModelMonteCarloSimulationModel simulation, LocalDateTime startDate, int daysPerStep,
+            double fundingSpread, InitialMargin type, boolean pathwise, boolean moving) throws CalculationException {
+        return integrate(fundingDates(portfolio, startDate, daysPerStep), simulation, fundingSpread,
+                marginProfile(portfolio, model, type, pathwise, moving));
+    }
 
+    private static MarginProfile marginProfile(LocalPortfolio portfolio, ZeroRateModel model,
+            InitialMargin type, boolean pathwise, boolean moving) {
+        switch (type) {
+        case BASE:  return date -> portfolio.getBaseInitialMargin(date, model, pathwise, moving);
+        case FLOOR: return date -> portfolio.getFloorInitialMargin(date, model, pathwise, moving);
+        case PAIRS: return date -> portfolio.getPairsInitialMargin(date, model, pathwise, moving);
+        default: throw new IllegalArgumentException("Unknown margin type " + type);
+        }
+    }
 
-		System.out.println("Elapsed time: " + ((endTime - startTime)/NANOSECONDS_TO_SECONDS) + "seconds");
-		System.out.println("MVA: " + (-mva.getAverage()));
-		System.out.println();
-	}
-	
-	
-	public static void getMVAWithTaylorPnL(LocalPortfolio localPortfolio, ZeroRateModel zeroRateModel, LIBORModelMonteCarloSimulationModel liborModel, LocalDateTime startDate, int daysPerStep, double fundingSpread, Simulation simulation, boolean pathWiseEvaluation, boolean movingScenarioWindow) throws CalculationException {
-		System.out.println("Calculating Margin Valuation Adjustment Taylor PnL:");
-		String analysis = "Average";
-		if (pathWiseEvaluation) {
-			analysis = "Pathwise";
-		}
-		String window = "Fixed";
-		if (movingScenarioWindow) {
-			window = "Moving";
-		}
-		System.out.println("Simulation: " + simulation.toString() + " | Evaluation: " + analysis + " | Scenarios: " + window);
+    /**
+     * Keep the two boundaries. Roll interior calendar steps following on TARGET,
+     * without shifting subsequent scheduled dates or repeating an adjusted date.
+     */
+    static List<LocalDateTime> fundingDates(LocalPortfolio portfolio, LocalDateTime start, int daysPerStep) {
+        if (daysPerStep <= 0 || !start.toLocalTime().equals(LocalTime.MIDNIGHT)) {
+            throw new IllegalArgumentException("Funding requires a positive day step and a start at midnight.");
+        }
+        // Payment times on different legs need not have the same schedule origin.
+        LocalDateTime maturity = portfolio.getSwaps().stream()
+                .map(leg -> FloatingpointDate.getDateFromFloatingPointDate(leg.getReferenceDate(), leg.getLastPaymentDate()))
+                .max(LocalDateTime::compareTo)
+                .orElseGet(() -> FloatingpointDate.getDateFromFloatingPointDate(start, portfolio.getLastPaymentDate()));
+        List<LocalDateTime> dates = new ArrayList<>();
+        dates.add(start);
+        if (!maturity.isAfter(start)) {
+            return dates;
+        }
+        for (LocalDateTime date = start.plusDays(daysPerStep); date.isBefore(maturity); date = date.plusDays(daysPerStep)) {
+            LocalDateTime adjusted = TARGET.getAdjustedDate(date.toLocalDate(), DateRollConvention.FOLLOWING).atStartOfDay();
+            if (adjusted.isBefore(maturity) && adjusted.isAfter(dates.get(dates.size() - 1))) {
+                dates.add(adjusted);
+            }
+        }
+        dates.add(maturity);
+        return dates;
+    }
 
-		SensitivityComponentsForSwapLeg sensitivityComponents = new SensitivityComponentsForSwapLeg(localPortfolio.getSwaps(), zeroRateModel, zeroRateModel);
-		ForwardAndDiscountSensitivities sensitivities = new ForwardAndDiscountSensitivities(sensitivityComponents, TenorGridFactory.getTenorGrid(GridType.INITIAL_MARGIN_RISK_GRID));
-		ScenarioFactory scenarios = new ScenarioFactory(zeroRateModel, simulation);	
+    /** Sum IM(t_i) * (D_f(t_i) - D_f(t_{i+1})), D_f(t) = exp(-spread * t) / N(t). */
+    static RandomVariable integrate(List<LocalDateTime> dates, LIBORModelMonteCarloSimulationModel simulation,
+            double spread, MarginProfile margin) throws CalculationException {
+        if (!Double.isFinite(spread)) {
+            throw new IllegalArgumentException("Funding spread must be finite.");
+        }
+        RandomVariable cost = new Scalar(0.0);
+        if (dates.size() < 2) {
+            return cost;
+        }
+        LocalDateTime reference = fundingReference(simulation, dates.get(0));
+        if (dates.get(0).isBefore(reference)) {
+            throw new IllegalArgumentException("Funding starts before the simulation reference date.");
+        }
+        RandomVariable left = inverseFundingNumeraire(simulation, reference, dates.get(0), spread);
+        for (int i = 1; i < dates.size(); i++) {
+            RandomVariable im = margin.at(dates.get(i - 1));
+            RandomVariable right = inverseFundingNumeraire(simulation, reference, dates.get(i), spread);
+            cost = cost.add(im.mult(left.sub(right)));
+            left = right;
+        }
+        return cost;
+    }
 
-		RandomVariable mva = new RandomVariableFromDoubleArray(0.0);
-		LocalDateTime lastPaymentDate = FloatingpointDate.getDateFromFloatingPointDate(startDate, localPortfolio.getLastPaymentDate());
-		double time = 0.0;
-		double nextTime = 1/365.0; 
-		long startTime = System.nanoTime();
-		for (LocalDateTime date = startDate; date.isBefore(lastPaymentDate); date = date.plusDays(daysPerStep)) {
-			if (SchemeStorage.getLocalCalendar(Currency.EUR).isBusinessday(date.toLocalDate())) {
-				RandomVariable initialMargin = getInitialMarginWithTaylorPnL(date, zeroRateModel, sensitivities, scenarios, simulation, pathWiseEvaluation, movingScenarioWindow);
-//				System.out.println("Initial Margin as of " + date +": " + initialMargin.getAverage());
-				// d(1/N^fd(t)) = 1/N^fd(t_i+1) - 1/N^fd(t_i)
-				RandomVariable fundingNumeraire = liborModel.getNumeraire(nextTime).mult(Math.exp((nextTime) * fundingSpread)).invert();
-				fundingNumeraire = fundingNumeraire.sub(liborModel.getNumeraire(time).mult(Math.exp(time * fundingSpread)).invert());
-				mva = mva.add(fundingNumeraire.mult(initialMargin));
-				time += daysPerStep/365.0;
-			}
-			nextTime += daysPerStep/365.0;
-		}
-		long endTime = System.nanoTime();
+    private static LocalDateTime fundingReference(LIBORModelMonteCarloSimulationModel simulation, LocalDateTime start) {
+        try {
+            LocalDateTime reference = simulation.getReferenceDate();
+            return reference != null ? reference : start;
+        } catch (UnsupportedOperationException undatedModel) {
+            return start;
+        }
+    }
 
-		System.out.println("Elapsed time: " + ((endTime - startTime)/NANOSECONDS_TO_SECONDS) + "seconds");
-		System.out.println("MVA: " + (-mva.getAverage()));
-		System.out.println();
-	}
-	
-	
+    private static RandomVariable inverseFundingNumeraire(LIBORModelMonteCarloSimulationModel simulation,
+            LocalDateTime reference, LocalDateTime date, double spread) throws CalculationException {
+        double time = FloatingpointDate.getFloatingPointDateFromDate(reference, date);
+        return simulation.getNumeraire(time).invert().mult(Math.exp(-spread * time));
+    }
+
+    public static void getMVA(LocalPortfolio portfolio, ZeroRateModel model, LIBORModelMonteCarloSimulationModel simulation,
+            LocalDateTime startDate, int daysPerStep, double fundingSpread, InitialMargin type,
+            boolean pathwise, boolean moving) throws CalculationException {
+        long startTime = System.nanoTime();
+        MarginProfile profile = marginProfile(portfolio, model, type, pathwise, moving);
+        RandomVariable cost = integrate(fundingDates(portfolio, startDate, daysPerStep), simulation, fundingSpread, date -> {
+            RandomVariable im = profile.at(date);
+            System.out.println("Initial Margin as of " + date + ": " + im.getAverage());
+            return im;
+        });
+        report(type.toString(), pathwise, moving, startTime, cost);
+    }
+
+    public static void getMVAWithTaylorPnL(LocalPortfolio portfolio, ZeroRateModel model,
+            LIBORModelMonteCarloSimulationModel liborModel, LocalDateTime startDate, int daysPerStep, double fundingSpread,
+            Simulation simulation, boolean pathwise, boolean moving) throws CalculationException {
+        long startTime = System.nanoTime();
+        List<LocalDateTime> dates = fundingDates(portfolio, startDate, daysPerStep);
+        ForwardAndDiscountSensitivities sensitivities = new ForwardAndDiscountSensitivities(
+                new SensitivityComponentsForSwapLeg(portfolio.getSwaps(), model, model),
+                TenorGridFactory.getTenorGrid(GridType.INITIAL_MARGIN_RISK_GRID));
+        ScenarioFactory scenarios = new ScenarioFactory(model, simulation);
+        RandomVariable cost = integrate(dates, liborModel, fundingSpread, date -> getInitialMarginWithTaylorPnL(
+                date, model, sensitivities, scenarios, simulation, pathwise, moving));
+        report("Taylor PnL " + simulation, pathwise, moving, startTime, cost);
+    }
+
     /** Analytical delta-gamma PnL only, without scenario revaluation. */
     public static RandomVariable getInitialMarginWithTaylorPnL(LocalDateTime evaluationDate, ZeroRateModel zeroRateModel,
             ForwardAndDiscountSensitivities sensitivities, ScenarioFactory scenarios, Simulation simulation,
@@ -193,46 +229,16 @@ public class MarginValuationAdjustment {
         return new RandomVariableFromDoubleArray(time, margins);
     }
 
+    public static void getMVAWithFullRevaluation(LocalPortfolio portfolio, ZeroRateModel model,
+            LIBORModelMonteCarloSimulationModel liborModel, LocalDateTime startDate, int daysPerStep, double fundingSpread,
+            Simulation simulation, boolean pathwise, boolean moving) throws CalculationException {
+        long startTime = System.nanoTime();
+        List<LocalDateTime> dates = fundingDates(portfolio, startDate, daysPerStep);
+        RandomVariable cost = integrate(dates, liborModel, fundingSpread, date -> getInitialMarginWithFullRevaluation(
+                date, model, portfolio, null, simulation, pathwise, moving));
+        report("Full revaluation " + simulation, pathwise, moving, startTime, cost);
+    }
 
-	public static void getMVAWithFullRevaluation(LocalPortfolio localPortfolio, ZeroRateModel zeroRateModel, LIBORModelMonteCarloSimulationModel liborModel, LocalDateTime startDate, int daysPerStep, double fundingSpread, Simulation simulation, boolean pathWiseEvaluation, boolean movingScenarioWindow) throws CalculationException {
-		System.out.println("Calculating Margin Valuation Adjustment Full Revaluation:");
-		String analysis = "Average";
-		if (pathWiseEvaluation) {
-			analysis = "Pathwise";
-		}
-		String window = "Fixed";
-		if (movingScenarioWindow) {
-			window = "Moving";
-		}
-		System.out.println("Simulation: " + simulation.toString() + " | Evaluation: " + analysis + " | Scenarios: " + window);
-
-		SensitivityComponentsForSwapLeg sensitivityComponents = new SensitivityComponentsForSwapLeg(localPortfolio.getSwaps(), zeroRateModel, zeroRateModel);
-		ForwardAndDiscountSensitivities sensitivities = new ForwardAndDiscountSensitivities(sensitivityComponents, TenorGridFactory.getTenorGrid(GridType.INITIAL_MARGIN_RISK_GRID));
-	
-		RandomVariable mva = new RandomVariableFromDoubleArray(0.0);
-		LocalDateTime lastPaymentDate = FloatingpointDate.getDateFromFloatingPointDate(startDate, localPortfolio.getLastPaymentDate());
-		double time = 0.0;
-		double nextTime = 1/365.0; 
-		long startTime = System.nanoTime();
-		for (LocalDateTime date = startDate; date.isBefore(lastPaymentDate); date = date.plusDays(daysPerStep)) {
-			if (SchemeStorage.getLocalCalendar(Currency.EUR).isBusinessday(date.toLocalDate())) {
-				RandomVariable initialMargin = getInitialMarginWithFullRevaluation(date, zeroRateModel, localPortfolio, sensitivities, simulation, pathWiseEvaluation, movingScenarioWindow);
-//				System.out.println("Initial Margin as of " + date +": " + initialMargin.getAverage());
-				// d(1/N^fd(t)) = 1/N^fd(t_i+1) - 1/N^fd(t_i)
-				RandomVariable fundingNumeraire = liborModel.getNumeraire(nextTime).mult(Math.exp((nextTime) * fundingSpread)).invert();
-				fundingNumeraire = fundingNumeraire.sub(liborModel.getNumeraire(time).mult(Math.exp(time * fundingSpread)).invert());
-				mva = mva.add(fundingNumeraire.mult(initialMargin));
-				time += daysPerStep/365.0;
-			}
-			nextTime += daysPerStep/365.0;
-		}
-		long endTime = System.nanoTime();
-		System.out.println("Elapsed time: " + ((endTime - startTime)/NANOSECONDS_TO_SECONDS) + "seconds");
-		System.out.println("MVA: " + (-mva.getAverage()));
-		System.out.println();
-	}
-	
-	
     /** Exhaustive benchmark; sensitivities are retained only for the existing caller signature. */
     public static RandomVariable getInitialMarginWithFullRevaluation(LocalDateTime evaluationDate, ZeroRateModel zeroRateModel,
             LocalPortfolio localPortfolio, ForwardAndDiscountSensitivities sensitivities, Simulation simulation,
@@ -244,90 +250,64 @@ public class MarginValuationAdjustment {
                 scenarios, simulation, pathWiseEvaluation);
     }
 
+    /** Piecewise linear benchmark. Intermediate estimates use a future IM sample on each path. */
+    public static void getMVAWithInterpolation(LocalPortfolio portfolio, ZeroRateModel model,
+            LIBORModelMonteCarloSimulationModel simulation, LocalDateTime startDate, int pointsInBetween, int daysPerStep,
+            double fundingSpread, InitialMargin type, boolean pathwise, boolean moving) throws CalculationException {
+        long startTime = System.nanoTime();
+        List<LocalDateTime> dates = fundingDates(portfolio, startDate, daysPerStep);
+        MarginProfile profile = interpolatedProfile(startDate, dates.get(dates.size() - 1), pointsInBetween,
+                marginProfile(portfolio, model, type, pathwise, moving));
+        RandomVariable cost = integrate(dates, simulation, fundingSpread, profile);
+        report("Interpolated " + type, pathwise, moving, startTime, cost);
+    }
 
-	// Piecewise linear
-	public static void getMVAWithInterpolation(LocalPortfolio localPortfolio, ZeroRateModel zeroRateModel, LIBORModelMonteCarloSimulationModel liborModel, LocalDateTime startDate, int pointsInBetween, int daysPerStep, double fundingSpread, InitialMargin type, boolean pathWiseEvaluation, boolean movingScenarioWindow) throws CalculationException {		
-		System.out.println("Calculating Margin Valuation Adjustment by interpolation of " + (pointsInBetween) + " equidistant points:");
-		String analysis = "Average";
-		if (pathWiseEvaluation) {
-			analysis = "Pathwise";
-		}
-		String window = "Fixed";
-		if (movingScenarioWindow) {
-			window = "Moving";
-		}
-		System.out.println("IM type: " + type.toString() + " | Evaluation: " + analysis + " | Scenarios: " + window);
+    static MarginProfile interpolatedProfile(LocalDateTime start, LocalDateTime maturity, int pointsInBetween,
+            MarginProfile margin) throws CalculationException {
+        if (pointsInBetween < 0) {
+            throw new IllegalArgumentException("The number of intermediate IM samples must be nonnegative.");
+        }
+        NavigableMap<LocalDateTime, RandomVariable> samples = new TreeMap<>();
+        long days = ChronoUnit.DAYS.between(start, maturity);
+        long intervals = Math.min(days, pointsInBetween + 1L);
+        for (long i = 0; i < intervals; i++) {
+            // Floor each offset independently, then collapse coincident holiday adjustments.
+            LocalDateTime date = start.plusDays(i * days / intervals);
+            LocalDateTime adjusted = TARGET.getAdjustedDate(date.toLocalDate(), DateRollConvention.PRECEDING).atStartOfDay();
+            if (adjusted.isBefore(start)) {
+                adjusted = start;
+            }
+            if (!samples.containsKey(adjusted)) {
+                samples.put(adjusted, margin.at(adjusted));
+            }
+        }
+        // No remaining cashflows at the final payment, even if it is not a business day.
+        samples.put(maturity, new Scalar(0.0));
+        return date -> {
+            var left = samples.floorEntry(date);
+            var right = samples.ceilingEntry(date);
+            return getInitialMarginWithInterpolation(date, left.getKey(), right.getKey(), left.getValue(), right.getValue());
+        };
+    }
 
-		LocalDateTime lastPaymentDate = FloatingpointDate.getDateFromFloatingPointDate(startDate, localPortfolio.getLastPaymentDate());
-		long startTime = System.nanoTime();
-		double timeUntilLastPaymentDate = FloatingpointDate.getFloatingPointDateFromDate(startDate, lastPaymentDate);
-		double timeBetweenIMEvaluations =  timeUntilLastPaymentDate / (pointsInBetween + 1);
-		NavigableMap<LocalDateTime, RandomVariable> initialMargins = new TreeMap<>();
-		for (int i = 0; i < pointsInBetween + 2; i++) {
-			LocalDateTime date = startDate.plusDays(i * (int) (timeBetweenIMEvaluations * 365));
-			while (!SchemeStorage.getLocalCalendar(Currency.EUR).isBusinessday(date.toLocalDate())) {
-				date = date.minusDays(1);
-			}
-			
-			switch (type) {
-			case BASE:
-				initialMargins.put(date, localPortfolio.getBaseInitialMargin(date, zeroRateModel, pathWiseEvaluation, movingScenarioWindow));
-				break;
-			case FLOOR:
-				initialMargins.put(date, localPortfolio.getFloorInitialMargin(date, zeroRateModel, pathWiseEvaluation, movingScenarioWindow));
-				break;
-			case PAIRS:
-				initialMargins.put(date, localPortfolio.getPairsInitialMargin(date, zeroRateModel, pathWiseEvaluation, movingScenarioWindow));
-				break;
-			default:
-				throw new IllegalArgumentException("Initial Margin type not defined.");
-			}
-		}		
-		RandomVariable mva = new RandomVariableFromDoubleArray(0.0);
-		double time = 0.0;
-		double nextTime = 1/365.0; 		
-		for (LocalDateTime date = startDate; date.isBefore(lastPaymentDate); date = date.plusDays(daysPerStep)) {
-			if (SchemeStorage.getLocalCalendar(Currency.EUR).isBusinessday(date.toLocalDate())) {
-				LocalDateTime lowerKey = initialMargins.lowerKey(date);
-				if (lowerKey == null) {
-					lowerKey = initialMargins.firstKey();
-				}
-				LocalDateTime upperKey = initialMargins.higherKey(date);
-				if (upperKey == null) {
-					upperKey = initialMargins.lastKey();
-				}
-				RandomVariable initialMargin;
-				// Case if evaluation date is after last date in initilMargins map
-				if (date.isAfter(initialMargins.lastKey())) {
-					initialMargin = new Scalar(0.0);
-				} else {
-					initialMargin = getInitialMarginWithInterpolation(date, lowerKey, upperKey, initialMargins.get(lowerKey), initialMargins.get(upperKey));
-				}
-//				System.out.println("Initial Margin as of " + date +": " + initialMargin.getAverage());
-				// d(1/N^fd(t)) = 1/N^fd(t_i+1) - 1/N^fd(t_i)
-				RandomVariable fundingNumeraire = liborModel.getNumeraire(nextTime).mult(Math.exp((nextTime) * fundingSpread)).invert();
-				fundingNumeraire = fundingNumeraire.sub(liborModel.getNumeraire(time).mult(Math.exp(time * fundingSpread)).invert());
-				mva = mva.add(fundingNumeraire.mult(initialMargin));
-				time += daysPerStep/365.0;
-			}
-			nextTime += daysPerStep/365.0;
-		}
-		long endTime = System.nanoTime();
-		System.out.println("Elapsed time: " + ((endTime - startTime)/NANOSECONDS_TO_SECONDS) + "seconds");
-		System.out.println("MVA: " + (-mva.getAverage()));
-		System.out.println();
-	}
-	
-	
-	// Assuming leftBoundary <= evaluationDate <= rightBoundary
-	public static RandomVariable getInitialMarginWithInterpolation(LocalDateTime evaluationDate, LocalDateTime leftBoundary, LocalDateTime rightBoundary, RandomVariable leftValue, RandomVariable rightValue) {
-		double distanceToLeftBoundary = FloatingpointDate.getFloatingPointDateFromDate(leftBoundary, evaluationDate);
-		double totalDistance = FloatingpointDate.getFloatingPointDateFromDate(leftBoundary, rightBoundary);
-		double weight = distanceToLeftBoundary / totalDistance;
-		return leftValue.mult(1 - weight).add(rightValue.mult(weight));
-	}
-	
-	
+    public static RandomVariable getInitialMarginWithInterpolation(LocalDateTime evaluationDate,
+            LocalDateTime leftBoundary, LocalDateTime rightBoundary, RandomVariable leftValue, RandomVariable rightValue) {
+        if (evaluationDate.equals(leftBoundary)) return leftValue;
+        if (evaluationDate.equals(rightBoundary)) return rightValue;
+        double distance = FloatingpointDate.getFloatingPointDateFromDate(leftBoundary, evaluationDate);
+        double width = FloatingpointDate.getFloatingPointDateFromDate(leftBoundary, rightBoundary);
+        double weight = distance / width;
+        return leftValue.mult(1 - weight).add(rightValue.mult(weight));
+    }
+
+    private static void report(String method, boolean pathwise, boolean moving, long startTime, RandomVariable cost) {
+        System.out.println("IM type: " + method + " | Evaluation: " + (pathwise ? "Pathwise" : "Average")
+                + " | Scenarios: " + (moving ? "Moving" : "Fixed"));
+        System.out.println("Elapsed time: " + (System.nanoTime() - startTime) / NANOSECONDS_TO_SECONDS + " seconds");
+        System.out.println("MVA: " + cost.getAverage());
+        System.out.println();
+    }
+
 	private static List<RandomVariable> getLosses(RandomVariableSeries pnLSeries, Integer pathOrState) {
 		if (pathOrState == null) {
 			return new ArrayList<>(pnLSeries.getSeries().values());

@@ -1,8 +1,11 @@
 package net.finmath.lch.initialmargin.swapclear.evaluation;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.Month;
 
+import net.finmath.exception.CalculationException;
+import net.finmath.lch.initialmargin.simulation.modeldata.ZeroRateModel;
 import net.finmath.lch.initialmargin.swapclear.aggregationscheme.SchemeStorage;
 import net.finmath.lch.initialmargin.swapclear.aggregationscheme.SchemeStorage.Currency;
 import net.finmath.lch.initialmargin.swapclear.aggregationscheme.SchemeStorage.CurveName;
@@ -96,29 +99,27 @@ public class PortfolioFactory {
 		return swap_3M_EURIBOR;	
 	}	
 	
-	public static LchSwap create10YPayerSwap() {		
-		// Create 5y EUR swap on 3M EURIBOR
-		final Currency euro = Currency.EUR;
-		final BusinessdayCalendar eurCalendar = SchemeStorage.getLocalCalendar(euro);
-		
-		final CurveName euribor3m = CurveName.EUR_EURIBOR_3M;
-		final LocalDate	referenceDate = LocalDate.of(2024, Month.FEBRUARY, 05);
-		final int			spotOffsetDays = 2;
-		final String		forwardStartPeriod = "0D";
-		final String		maturity = "10Y";
-		final String		frequency = "quarterly";
-		final String		daycountConvention = "30/360"; 
-		
-		final LchNotional notional = new LchNotionalFromConstant(10000.0);
-		final LchAbstractIndex floatIndex = new LchLIBORIndex(0.0, 0.25);
-		final double spread = 0.0266132;
-		final Schedule schedule = ScheduleGenerator.createScheduleFromConventions(referenceDate, spotOffsetDays, forwardStartPeriod, maturity, frequency, daycountConvention, "first", "following", eurCalendar, -2, 0);
-		
-		final LchSwapLeg floatLeg_3M_EURIBOR = new LchSwapLeg(schedule, notional, floatIndex, 0.00, false /* isPayLeg*/, false /* isNotionalExchanged */);
-		final LchSwapLeg fixLeg_3M_EURIBOR = new LchSwapLeg(schedule, notional, null, spread, true /* isPayLeg*/, false /* isNotionalExchanged */);
-		final LchSwap swap_3M_EURIBOR = new LchSwap(euro, euribor3m, floatLeg_3M_EURIBOR, fixLeg_3M_EURIBOR);
-		
-		return swap_3M_EURIBOR;	
+	public static LchSwap create10YPayerSwap() {
+		return create10YPayerSwap(LocalDate.of(2024, Month.FEBRUARY, 5), 0.0266132);
+	}
+
+	/** Same contract conventions as the reference swap, struck at par on the supplied PAIRS curve. */
+	public static LchSwap create10YParPayerSwap(ZeroRateModel model) throws CalculationException {
+		LocalDateTime asOf = model.getReferenceDate();
+		LchSwap unitCouponSwap = create10YPayerSwap(asOf.toLocalDate(), 1.0);
+		double floatingValue = unitCouponSwap.getLegReceiver().getValue(asOf, model, null, null).getAverage();
+		double annuity = -unitCouponSwap.getLegPayer().getValue(asOf, model, null, null).getAverage();
+		if (!Double.isFinite(floatingValue) || !Double.isFinite(annuity) || annuity <= 0.0) {
+			throw new CalculationException("Cannot determine the par coupon on the initial PAIRS curve.");
+		}
+		return create10YPayerSwap(asOf.toLocalDate(), floatingValue / annuity);
+	}
+
+	private static LchSwap create10YPayerSwap(LocalDate referenceDate, double coupon) {
+		Schedule schedule = ScheduleGenerator.createScheduleFromConventions(referenceDate, 2, "0D", "10Y",
+				"quarterly", "30/360", "first", "following", SchemeStorage.getLocalCalendar(Currency.EUR), -2, 0);
+		return new LchSwap(Currency.EUR, CurveName.EUR_EURIBOR_3M, new LchNotionalFromConstant(10_000.0),
+				schedule, new LchLIBORIndex(0.0, 0.25), 0.0, schedule, null, coupon);
 	}
 	
 	public static LchSwap create10YReceiverSwap() {		

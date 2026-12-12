@@ -22,7 +22,10 @@ public class ScenarioFactory {
 
     public enum Simulation {EXPECTED_SHORTFALL_4, EXPECTED_SHORTFALL_6, VALUE_AT_RISK}
 
-    private static final int SCENARIO_WINDOW = 2500;
+    public static final int SCENARIO_WINDOW = 2500;
+    public static final int RETURN_LAG = 5;
+    public static final int EWMA_SEED = 60;
+    public static final double EWMA_DECAY = 0.992;
     private static final LocalDateTime STRESS_START = LocalDateTime.of(2008, 1, 1, 0, 0);
     private static final LocalDateTime STRESS_END = LocalDateTime.of(2010, 6, 30, 0, 0);
 
@@ -43,13 +46,13 @@ public class ScenarioFactory {
         case EXPECTED_SHORTFALL_4:
         case EXPECTED_SHORTFALL_6:
             scenarioBuilder = new ScenarioBuilder(Arrays.asList(
-                    new RateTransformationReturns(5, ReturnType.ABSOLUTE),
-                    new RateTransformationEWMA(60, 0.992),
+                    new RateTransformationReturns(RETURN_LAG, ReturnType.ABSOLUTE),
+                    new RateTransformationEWMA(EWMA_SEED, EWMA_DECAY),
                     new RateTransformationMidVolatilityScaling("Returns")));
             break;
         case VALUE_AT_RISK:
             scenarioBuilder = new ScenarioBuilder(Arrays.asList(
-                    new RateTransformationReturns(5, ReturnType.ABSOLUTE)));
+                    new RateTransformationReturns(RETURN_LAG, ReturnType.ABSOLUTE)));
             break;
         default:
             throw new IllegalArgumentException("Unsupported simulation type: " + simulation);

@@ -37,7 +37,8 @@ import net.finmath.time.FloatingpointDate;
  */
 public class PairsInitialMargin {
     private static final double DECIMAL_TO_BASIS_POINT = 10000.0;
-    private static final int NUMBER_OF_FULL_REVALUATIONS = 20;
+    public static final int NUMBER_OF_FULL_REVALUATIONS = 20;
+    public static final int BASE_ES_TAIL_SIZE = 6;
 
     public static RandomVariable getBaseInitialMargin(LocalDateTime evaluationDate, ZeroRateModel model,
             LocalPortfolio portfolio, boolean pathwise, boolean movingScenarioWindow) throws CalculationException {
@@ -218,7 +219,7 @@ public class PairsInitialMargin {
         int count;
         switch (simulation) {
         case EXPECTED_SHORTFALL_4: count = 4; break;
-        case EXPECTED_SHORTFALL_6: count = 6; break;
+        case EXPECTED_SHORTFALL_6: count = BASE_ES_TAIL_SIZE; break;
         case VALUE_AT_RISK: count = 13; break;
         default: throw new IllegalArgumentException("Unsupported simulation: " + simulation);
         }
