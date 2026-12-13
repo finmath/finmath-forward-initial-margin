@@ -135,12 +135,31 @@ public class ModelFactoryScenarioGridTest {
     }
 
     @Test
-    public void customCoarseGridRemainsAvailableAndInvalidHorizonsFailEarly() throws CalculationException {
+    public void customObservationGridSupportsProjectionPastTheFirstFixing() throws CalculationException {
+        LocalDate end = REFERENCE.plusDays(120);
+        TimeDiscretization observations = ModelFactory.createBusinessdayTimeDiscretization(REFERENCE, end);
+        AnalyticModel curves = ModelFactory.getAnalyticModel(CURVE, new double[] {0.25, 2.0}, new double[] {0.02, 0.02});
+        var model = ModelFactory.createLIBORMarketModel(8, 1, 2.0, 0.25, observations,
+                curves, CURVE, new double[] {0.01}, 0.5);
+        TimeDiscretization times = model.getTimeDiscretization();
+        assertEquals(observations.getLastTime(), times.getLastTime(), 0.0);
+        assertTrue(times.getTimeIndex(0.25) >= 0);
+        for (double observation : observations) {
+            assertTrue(times.getTimeIndex(observation) >= 0);
+        }
+        var source = new SimulatedZeroRateSource(model, REFERENCE, 2.0);
+        assertTrue(Double.isFinite(source.getZeroRate(end, 0.25).getAverage()));
+    }
+
+    @Test
+    public void coarseTimeStepsIncludeFixingsAndInvalidHorizonsFailEarly() throws CalculationException {
         AnalyticModel curves = ModelFactory.getAnalyticModel(CURVE, new double[] { 1.0, 2.0 }, new double[] { 0.02, 0.02 });
         LIBORModelMonteCarloSimulationModel model = ModelFactory.createLIBORMarketModel(1, 1, 2.0, 0.25,
-                0.5, curves, CURVE, new double[] { 0.0 }, 0.5);
-        assertEquals(4, model.getTimeDiscretization().getNumberOfTimeSteps());
-        assertEquals(0.5, model.getTimeDiscretization().getTimeStep(0), 0.0);
+                0.375, curves, CURVE, new double[] { 0.0 }, 0.5);
+        assertTrue(model.getTimeDiscretization().getTimeIndex(0.375) >= 0);
+        for (int i = 0; i <= 8; i++) {
+            assertTrue(model.getTimeDiscretization().getTimeIndex(i * 0.25) >= 0);
+        }
         assertThrows(IllegalArgumentException.class, () -> simulation(REFERENCE, 1.0, new double[] {0.01}));
         assertThrows(IllegalArgumentException.class, () -> simulation(REFERENCE.plusDays(1), Double.NaN, new double[] {0.01}));
         assertThrows(IllegalArgumentException.class, () -> ModelFactory.createLIBORMarketModel(1, 1, 1.0, 0.25,

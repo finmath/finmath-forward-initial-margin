@@ -37,6 +37,8 @@ Run [MarginValuationAdjustment](src/main/java/net/finmath/lch/initialmargin/swap
 | A2 downward | One distinct positive tenor in years per row. Supply at least two tenors. |
 | B2 onward | A complete rectangle of continuously compounded zero rates in decimal units. Use numeric cells or formulas with cached numeric values. |
 
+Recalculate and save the workbook before importing formulas. The reader rejects missing or empty formula results in dates, tenors and rates. A cached numeric zero is a valid rate.
+
 Supply at least 2,505 consecutive weekday observations for 2,500 overlapping five-observation changes. Include weekdays that are TARGET holidays. Use a TARGET business day as the valuation date. The risk grid extends from overnight to 60 years.
 
 The floor uses the available stress returns ending from 2008-01-01 through 2010-06-30, inclusive. For full coverage, start at least five observations before that window and provide an unbroken history through valuation. A shorter history can give a partial or empty stress sample.
@@ -57,11 +59,15 @@ For the 48 parameters, iterate over simulation time first and time to maturity s
 
 [PairsInitialMargin](src/main/java/net/finmath/lch/initialmargin/swapclear/aggregationscheme/PairsInitialMargin.java) uses one EUR 3M curve for projection and discounting. The baseline covers constant-notional swaps with fixed and floating coupons. It excludes clearing-house add-ons.
 
+The example swaps project each floating rate over the scheduled accrual dates using ACT/365 times. The fixing date determines when the rate becomes known. Both legs use the scheduled 30/360 fraction for coupon amounts. Receiver-only swaps are supported. Requesting an accruing notional raises an exception.
+
 1. Form the base sample from the latest 2,500 five-observation rate changes with EWMA volatility scaling. For the floor, combine the latest 2,500 unscaled changes with the available stress observations, counting each date once.
 2. On each path, rank scenarios in each sample using delta and the full gamma matrix on 37 tenors. Fully revalue the 20 worst candidates and rank them again. The initial screening is an approximation and can miss losses outside the shortlist.
 3. Compute base IM as the mean of the six largest revalued losses and the floor as the thirteenth largest. PAIRS IM is the maximum of zero, base IM and the floor.
 
-The example projects rolling IM daily with a one-factor spot LIBOR market model, 100 paths and a 50 bp annual funding spread. A ten-year daily run is computationally intensive.
+For each path, the initial EWMA variance is the larger of the sample variance of the first 60 changes and $(1-0.992)r_1^2$, where $r_1$ is the first change. This bounds the first standardized shock for nearly constant returns. The recursion starts with the second change.
+
+The example projects rolling IM daily with a one-factor spot LIBOR market model, 100 paths and a 50 bp annual funding spread. The model factory adds LIBOR fixing times up to the last requested observation, including on custom grids. A ten-year daily run is computationally intensive.
 
 For each funding interval, the example uses the IM at the start of the interval and the change in the inverse funding numeraire on the same path. It averages only after accumulating the pathwise costs.
 
@@ -70,4 +76,4 @@ D_f(t) = e^{-s t}/N(t), \qquad
 \mathrm{MVA} = \mathbb{E}\left[\sum_i \mathrm{IM}(t_i)\left(D_f(t_i)-D_f(t_{i+1})\right)\right].
 $$
 
-Here $N$ is the spot numeraire and $s$ is the annual spread in decimal units. This convention includes the base rate. Times use ACT/365. Interior dates roll forward on the TARGET calendar, and the final interval ends exactly at the last payment.
+Here $N$ is the spot numeraire and $s$ is the annual spread in decimal units. The factory scales all paths at each date by the same factor so that the sample mean of $1/N(t)$ matches the supplied discount factor $P(0,t)$ even between quarterly dates. This convention includes the base rate. Times use ACT/365. Interior dates roll forward on the TARGET calendar, and the final interval ends exactly at the last payment.

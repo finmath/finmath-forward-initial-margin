@@ -62,19 +62,30 @@ public class RateTransformationsTest {
     }
 
     @Test
-    public void constantSmallReturnsHaveAnExactlyZeroSeedAndFiniteFollowingVolatilities() throws CalculationException {
+    public void constantNonzeroReturnsIncludeTheFirstObservationInTheVariance() throws CalculationException {
         double[] returns = new double[60];
         Arrays.fill(returns, 0.0001);
         TransformationContext context = new TransformationContext(scalarSeries(returns));
 
         new RateTransformationEWMA(60, 0.992).applyTransformation(context);
 
-        assertEquals(0.0, context.getPrimaryData().firstEntry().getValue().get(0), 0.0);
-        for (RandomVariable volatility : context.getPrimaryData().values()) {
-            assertTrue(Double.isFinite(volatility.get(0)));
-            assertTrue(volatility.get(0) >= 0.0);
+        for (int day = 0; day < returns.length; day++) {
+            assertValues(context, day, 0.0001 * Math.sqrt(1.0 - Math.pow(0.992, day + 1)));
         }
-        assertTrue(context.getPrimaryData().lastEntry().getValue().get(0) > 0.0);
+    }
+
+    @Test
+    public void firstReturnVarianceBoundAppliesIndependentlyToEachPath() throws CalculationException {
+        TransformationContext context = new TransformationContext(series(
+                paths(1, -2, 0), paths(2, -2, 0), paths(4, -2 + 1E-8, 0), paths(3, 1, 2)));
+
+        new RateTransformationEWMA(3, 0.5).applyTransformation(context);
+
+        // The first path uses the sample variance, the second has nearly constant
+        // nonzero returns and the third only starts moving after the seed window.
+        assertValues(context, 0, Math.sqrt(7.0 / 3), Math.sqrt(2.0), 0.0);
+        assertValues(context, 1, Math.sqrt(19.0 / 6), Math.sqrt(3.0), 0.0);
+        assertEquals(Math.sqrt(2.0), context.getPrimaryData().lastEntry().getValue().get(2), TOLERANCE);
     }
 
     @Test

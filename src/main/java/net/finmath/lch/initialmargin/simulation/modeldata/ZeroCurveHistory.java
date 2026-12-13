@@ -17,6 +17,7 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.xssf.usermodel.XSSFCell;
 
 import net.finmath.exception.CalculationException;
 import net.finmath.stochastic.Scalar;
@@ -92,8 +93,7 @@ public class ZeroCurveHistory {
         }
         // first column contains header
         for (int colIndex = 1; colIndex < dateRow.getLastCellNum(); colIndex++) {
-            Cell dateCell = dateRow.getCell(colIndex);
-            LocalDateTime cellDate = dateCell == null ? null : dateCell.getLocalDateTimeCellValue();
+            LocalDateTime cellDate = getNumericCell(dateRow, colIndex).getLocalDateTimeCellValue();
             if (cellDate == null) {
                 throw new IllegalArgumentException("Missing historical date in column " + (colIndex + 1));
             }
@@ -106,15 +106,30 @@ public class ZeroCurveHistory {
         return dates;
     }
 
-    private double getNumericValue(Row row, int columnIndex) {
-        if (row == null || row.getCell(columnIndex) == null) {
+    private static Cell getNumericCell(Row row, int columnIndex) {
+        Cell cell = row == null ? null : row.getCell(columnIndex);
+        if (cell == null) {
             throw new IllegalArgumentException("Missing historical numeric value in column " + (columnIndex + 1));
         }
-        Cell cell = row.getCell(columnIndex);
-        if (cell.getCellType() != CellType.NUMERIC && (cell.getCellType() != CellType.FORMULA || cell.getCachedFormulaResultType() != CellType.NUMERIC)) {
+        CellType type = cell.getCellType();
+        if (type == CellType.FORMULA) {
+            // POI reports a missing or empty XLSX formula result as numeric zero.
+            if (cell instanceof XSSFCell) {
+                String cachedValue = ((XSSFCell) cell).getRawValue();
+                if (cachedValue == null || cachedValue.isBlank()) {
+                    throw new IllegalArgumentException("Missing cached formula result at " + cell.getAddress());
+                }
+            }
+            type = cell.getCachedFormulaResultType();
+        }
+        if (type != CellType.NUMERIC) {
             throw new IllegalArgumentException("Historical value must be numeric in row " + (row.getRowNum() + 1) + ", column " + (columnIndex + 1));
         }
-        double value = cell.getNumericCellValue();
+        return cell;
+    }
+
+    private double getNumericValue(Row row, int columnIndex) {
+        double value = getNumericCell(row, columnIndex).getNumericCellValue();
         if (!Double.isFinite(value)) {
             throw new IllegalArgumentException("Historical numeric value must be finite in row " + (row.getRowNum() + 1) + ", column " + (columnIndex + 1));
         }

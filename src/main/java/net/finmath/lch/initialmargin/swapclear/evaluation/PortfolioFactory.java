@@ -12,7 +12,7 @@ import net.finmath.lch.initialmargin.swapclear.libormodels.ModelFactory;
 import net.finmath.lch.initialmargin.swapclear.products.GlobalPortfolio;
 import net.finmath.lch.initialmargin.swapclear.products.LchSwap;
 import net.finmath.lch.initialmargin.swapclear.products.components.LchNotionalFromConstant;
-import net.finmath.lch.initialmargin.swapclear.products.indices.LchLIBORIndex;
+import net.finmath.lch.initialmargin.swapclear.products.components.LchSwapLeg;
 import net.finmath.time.Schedule;
 import net.finmath.time.ScheduleGenerator;
 
@@ -88,12 +88,10 @@ public final class PortfolioFactory {
         Schedule schedule = ScheduleGenerator.createScheduleFromConventions(referenceDate, 2, "0D", maturity,
                 "quarterly", "30/360", "first", "following", SchemeStorage.getLocalCalendar(Currency.EUR), -2, 0);
         LchNotionalFromConstant amount = new LchNotionalFromConstant(notional);
-        LchLIBORIndex floating = new LchLIBORIndex(0.0, 0.25);
-        if (fixedLeg == FixedLeg.PAY) {
-            return new LchSwap(Currency.EUR, CurveName.EUR_EURIBOR_3M, amount,
-                    schedule, floating, 0.0, schedule, null, coupon);
-        }
-        return new LchSwap(Currency.EUR, CurveName.EUR_EURIBOR_3M, amount,
-                schedule, null, coupon, schedule, floating, 0.0);
+        boolean payFixed = fixedLeg == FixedLeg.PAY;
+        LchSwapLeg floating = LchSwapLeg.createFloatingLeg(schedule, amount, 0.0, !payFixed);
+        LchSwapLeg fixed = new LchSwapLeg(schedule, amount, null, coupon, payFixed, false);
+        return new LchSwap(Currency.EUR, CurveName.EUR_EURIBOR_3M,
+                payFixed ? floating : fixed, payFixed ? fixed : floating);
     }
 }

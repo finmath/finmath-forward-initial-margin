@@ -42,6 +42,25 @@ public class AnalyticZeroRateSensitivitiesTest {
     private static final TenorGrid GRID = grid(1.0 / 365.0, 0.05, 0.15, 0.3, 0.5, 1.0);
 
     @Test
+    public void scheduledFloatingLegMatchesBumpedPricesAcrossFixing() throws Exception {
+        ZeroRateModel model = model();
+        LchSwapLeg floating = LchSwapLeg.createFloatingLeg(schedule(), new LchNotionalFromConstant(NOTIONAL), 0.003, true);
+        for (int day : new int[] {10, 30, 31}) {
+            assertContributions(floating, model, REFERENCE.plusDays(day).atStartOfDay());
+        }
+    }
+
+    @Test
+    public void unsupportedLegConventionsAreRejectedAtConstruction() {
+        assertThrows(UnsupportedOperationException.class, () -> new LchSwapLeg(schedule(),
+                new LchNotionalFromConstant(NOTIONAL), null, 0.05, true, false, false, true));
+        Schedule lateFixing = new ScheduleFromPeriods(REFERENCE, new DayCountConvention_ACT_360(),
+                new Period(REFERENCE.plusDays(2), REFERENCE.plusDays(90), REFERENCE, REFERENCE.plusDays(90)));
+        assertThrows(IllegalArgumentException.class, () -> LchSwapLeg.createFloatingLeg(lateFixing,
+                new LchNotionalFromConstant(NOTIONAL), 0.0, false));
+    }
+
+    @Test
     public void scaledSpreadAndDifferentForwardPaymentAccrualDatesMatchEachRiskContribution() throws Exception {
         ZeroRateModel model = model();
         LchAbstractIndex index = new LchLinearCombinationIndex(2.0, new LchLIBORIndex(2.0 / 365.0, 90.0 / 365.0),
@@ -274,10 +293,13 @@ public class AnalyticZeroRateSensitivitiesTest {
     }
 
     private static LchSwapLeg leg(LchAbstractIndex index, double spread, boolean payer, boolean exchange) {
-        Schedule schedule = new ScheduleFromPeriods(REFERENCE, new DayCountConvention_ACT_360(),
+        return new LchSwapLeg(schedule(), new LchNotionalFromConstant(NOTIONAL), index, spread, payer, exchange);
+    }
+
+    private static Schedule schedule() {
+        return new ScheduleFromPeriods(REFERENCE, new DayCountConvention_ACT_360(),
                 new Period(REFERENCE.plusDays(30), REFERENCE.plusDays(135),
                         REFERENCE.plusDays(32), REFERENCE.plusDays(124)));
-        return new LchSwapLeg(schedule, new LchNotionalFromConstant(NOTIONAL), index, spread, payer, exchange);
     }
 
     private static ZeroRateModel model() throws Exception {

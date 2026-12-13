@@ -6,6 +6,7 @@ package net.finmath.lch.initialmargin.swapclear.products;
  */
 
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 import net.finmath.lch.initialmargin.simulation.modeldata.StochasticCurve;
 import net.finmath.lch.initialmargin.simulation.modeldata.ZeroRateModel;
@@ -23,11 +24,7 @@ import net.finmath.time.Schedule;
 /**
  * Create a swap from schedules, notional, indices and spreads (fixed coupons).
  *
- * The getValue method of this class simple returns
- * <code>
- *  legReceiver.getValue(evaluationTime, model).sub(legPayer.getValue(evaluationTime, model))
- * </code>
- * where <code>legReceiver</code> and <code>legPayer</code> are {@link net.finmath.montecarlo.interestrate.products.SwapLeg}s.
+ * The swap sums its signed leg values. A receiver-only swap has no payer leg.
  *
  * @author Christian Fries
  * @version 1.0
@@ -40,16 +37,16 @@ public class LchSwap extends AbstractTermStructureMonteCarloProduct {
     private final CurveName                         curveName;
 
     /**
-     * Create a swap which values as <code>legReceiver - legPayer</code>.
+     * Create a swap from legs that already carry their payment directions.
      *
      * @param legReceiver The receiver leg.
-     * @param legPayer The payer leg.
+     * @param legPayer The payer leg, or null for a receiver-only swap.
      */
     public LchSwap(final Currency currency, final CurveName curveName, final LchSwapLeg legReceiver, final LchSwapLeg legPayer) {
         super();
         this.currency = currency;
         this.curveName = curveName;
-        this.legReceiver = legReceiver;
+        this.legReceiver = Objects.requireNonNull(legReceiver, "legReceiver");
         this.legPayer = legPayer;
     }
 
@@ -108,7 +105,8 @@ public class LchSwap extends AbstractTermStructureMonteCarloProduct {
 
     // Last payment date of the swap
     public double getLastPaymentDate() {
-        return Math.max(legPayer.getLastPaymentDate(), legReceiver.getLastPaymentDate());
+        double receiverMaturity = legReceiver.getLastPaymentDate();
+        return legPayer == null ? receiverMaturity : Math.max(receiverMaturity, legPayer.getLastPaymentDate());
     }
 
     // Added method

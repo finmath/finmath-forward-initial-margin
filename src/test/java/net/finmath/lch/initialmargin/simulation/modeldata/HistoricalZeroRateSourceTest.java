@@ -16,6 +16,7 @@ import java.util.TreeMap;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFCell;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.Rule;
 import org.junit.Test;
@@ -131,6 +132,55 @@ public class HistoricalZeroRateSourceTest {
             rates.getCell(1).setBlank();
             ZeroCurveHistory blankReader = new ZeroCurveHistory(writeWorkbook(workbook).getPath());
             assertThrows(CalculationException.class, blankReader::buildZeroCurveHistory);
+        }
+    }
+
+    @Test
+    public void excelImportRejectsMissingAndEmptyFormulaCachesForDatesTenorsAndRates() throws Exception {
+        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
+            var sheet = workbook.createSheet();
+            XSSFCell date = sheet.createRow(0).createCell(1);
+            XSSFCell tenor = sheet.createRow(1).createCell(0);
+            XSSFCell rate = sheet.getRow(1).createCell(1);
+            date.setCellFormula("DATE(2024,1,2)");
+            tenor.setCellFormula("1/4");
+            rate.setCellFormula("2/100");
+            workbook.getCreationHelper().createFormulaEvaluator().evaluateAll();
+
+            for (XSSFCell cell : new XSSFCell[] { date, tenor, rate }) {
+                String cached = cell.getRawValue();
+                cell.getCTCell().unsetV();
+                assertMissingFormulaResult(workbook, cell);
+                cell.getCTCell().setV("");
+                assertMissingFormulaResult(workbook, cell);
+                cell.getCTCell().setV(cached);
+            }
+        }
+    }
+
+    private void assertMissingFormulaResult(Workbook workbook, XSSFCell cell) throws Exception {
+        ZeroCurveHistory reader = new ZeroCurveHistory(writeWorkbook(workbook).getPath());
+        CalculationException error = assertThrows(CalculationException.class, reader::buildZeroCurveHistory);
+        assertEquals("Missing cached formula result at " + cell.getAddress(), error.getCause().getMessage());
+    }
+
+    @Test
+    public void excelImportPreservesCachedNumericFormulasIncludingZero() throws Exception {
+        try (Workbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet();
+            sheet.createRow(0).createCell(1).setCellFormula("DATE(2024,1,2)");
+            Row shortRate = sheet.createRow(1);
+            shortRate.createCell(0).setCellFormula("1/4");
+            shortRate.createCell(1).setCellFormula("1-1");
+            Row longRate = sheet.createRow(2);
+            longRate.createCell(0).setCellValue(1.0);
+            longRate.createCell(1).setCellFormula("2/100");
+            workbook.getCreationHelper().createFormulaEvaluator().evaluateAll();
+
+            ZeroCurveHistory reader = new ZeroCurveHistory(writeWorkbook(workbook).getPath());
+            StochasticCurve imported = reader.buildZeroCurveHistory().get(DATE.atStartOfDay());
+            assertEquals(0.0, imported.getCurve().get(0.25).get(0), 0.0);
+            assertEquals(0.02, imported.getCurve().get(1.0).get(0), 0.0);
         }
     }
 

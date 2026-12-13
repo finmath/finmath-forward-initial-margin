@@ -136,6 +136,31 @@ public class ScenarioGenerationTest {
     }
 
     @Test
+    public void nearlyConstantDriftKeepsTheFirstScaledShockBoundedAtMinimumHistory() throws CalculationException {
+        NavigableMap<LocalDateTime, RandomVariable> rates = new TreeMap<>();
+        LocalDateTime date = START;
+        for (int i = 0; i < 2505; i++) {
+            double rate = 0.03 - 0.00001 * i;
+            if (i == 31) {
+                rate += 1E-8;
+            }
+            rates.put(date, new Scalar(rate));
+            date = nextBusinessDay(date);
+        }
+
+        RandomVariableSeries scenarios = new ScenarioFactory(Simulation.EXPECTED_SHORTFALL_6)
+                .getTenorPointScenarios(rates.lastKey(), rates);
+
+        // The tiny perturbation in the seed window has decayed away by the
+        // last date. The variance for constant moves r after n updates is
+        // r^2 * (1 - decay^n), including the first update.
+        double decay = ScenarioFactory.EWMA_DECAY;
+        double ratio = Math.sqrt((1.0 - Math.pow(decay, 2500)) / (1.0 - decay));
+        double firstShock = new TreeMap<>(scenarios.getSeries()).firstEntry().getValue().get(0);
+        assertEquals(-0.00005 * 0.5 * (1.0 + ratio), firstShock, TOLERANCE);
+    }
+
+    @Test
     public void flatHistoryProducesFiniteZeroScenarios() throws CalculationException {
         NavigableMap<LocalDateTime, RandomVariable> rates = history(START, 2505);
         rates.replaceAll((date, rate) -> new Scalar(-0.01));

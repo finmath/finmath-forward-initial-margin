@@ -39,6 +39,8 @@ import net.finmath.montecarlo.interestrate.models.covariance.LIBORCovarianceMode
 import net.finmath.montecarlo.interestrate.models.covariance.LIBORVolatilityModel;
 import net.finmath.montecarlo.interestrate.models.covariance.LIBORVolatilityModelPiecewiseConstant;
 import net.finmath.montecarlo.process.EulerSchemeFromProcessModel;
+import net.finmath.montecarlo.process.MonteCarloProcess;
+import net.finmath.stochastic.RandomVariable;
 import net.finmath.time.FloatingpointDate;
 import net.finmath.time.TimeDiscretization;
 import net.finmath.time.TimeDiscretizationFromArray;
@@ -80,9 +82,6 @@ public class ModelFactory {
         TimeDiscretization observationTimes = createBusinessdayTimeDiscretization(reference, simulationEndDate, calendar);
         double horizon = FloatingpointDate.getFloatingPointDateFromDate(reference, simulationEndDate);
         double maturity = Math.ceil((horizon + maxTenor) / LIBOR_PERIOD_LENGTH) * LIBOR_PERIOD_LENGTH;
-        // Fixings must be available without looking ahead to a later Euler step.
-        TimeDiscretization fixings = new TimeDiscretizationFromArray(0.0, (int) Math.floor(horizon / LIBOR_PERIOD_LENGTH),
-                LIBOR_PERIOD_LENGTH);
         double[] tenors = history.getTenors(reference).stream().mapToDouble(Double::doubleValue).toArray();
         if (tenors.length < 2 || tenors[0] <= 0.0) {
             throw new IllegalArgumentException("Supply at least two strictly positive tenor points.");
@@ -93,7 +92,7 @@ public class ModelFactory {
         }
         AnalyticModel curves = getAnalyticModel(curveName, reference, tenors, rates);
         double[] parameters = volatility.length == 1 ? volatility : extendBaselineVolatility(volatility, maturity);
-        return createLIBORMarketModel(100, 1, maturity, LIBOR_PERIOD_LENGTH, observationTimes.union(fixings),
+        return createLIBORMarketModel(100, 1, maturity, LIBOR_PERIOD_LENGTH, observationTimes,
                 curves, curveName, parameters, displacement);
     }
 
@@ -158,7 +157,8 @@ public class ModelFactory {
 
     /**
      * Creates a model with independent observation and maturity grids. The tenor
-     * grid is rounded up to cover the requested maturity horizon. Volatility is
+     * grid is rounded up to cover the requested maturity horizon. The process
+     * grid includes every fixing up to the last observation. Volatility is
      * either one constant or the parameter vector for the resulting finmath grid.
      */
     public static LIBORModelMonteCarloSimulationModel createLIBORMarketModel(
@@ -178,24 +178,21 @@ public class ModelFactory {
         final ForwardCurve forwardCurve = curveModel.getForwardCurve("ForwardCurveFromDiscountCurve("+ curveName.toString() +",3M)");
         final DiscountCurve discountCurve = curveModel.getDiscountCurve(curveName.toString());
 
-        /*
-         * Create the libor tenor structure and the initial values
-         */
-        TimeDiscretizationFromArray liborPeriodDiscretization = new TimeDiscretizationFromArray(0.0, (int) Math.ceil(liborRateTimeHorizon / liborPeriodLength), liborPeriodLength);
-
-        /*
-         * Create Brownian motions
-         */
-        final BrownianMotion brownianMotion = new BrownianMotionFromMersenneRandomNumbers(simulationTimes, numberOfFactors, numberOfPaths, 31415 /* seed */);
+        final TimeDiscretizationFromArray liborPeriodDiscretization = new TimeDiscretizationFromArray(
+                0.0, (int) Math.ceil(liborRateTimeHorizon / liborPeriodLength), liborPeriodLength);
+        // The spot numeraire needs each fixing on its own date, even on a coarse observation grid.
+        final TimeDiscretization processTimes = simulationTimes.union(
+                liborPeriodDiscretization.filter(t -> t <= simulationTimes.getLastTime()));
+        final BrownianMotion brownianMotion = new BrownianMotionFromMersenneRandomNumbers(processTimes, numberOfFactors, numberOfPaths, 31415 /* seed */);
 
         // Create a volatility model: Piecewise constant volatility
-        LIBORVolatilityModel volatilityModel = new LIBORVolatilityModelPiecewiseConstant(new RandomVariableFromArrayFactory(), simulationTimes, liborPeriodDiscretization, new TimeDiscretizationFromArray(VOLATILITY_BUCKETS), new TimeDiscretizationFromArray(VOLATILITY_BUCKETS), volatility, false);
+        LIBORVolatilityModel volatilityModel = new LIBORVolatilityModelPiecewiseConstant(new RandomVariableFromArrayFactory(), processTimes, liborPeriodDiscretization, new TimeDiscretizationFromArray(VOLATILITY_BUCKETS), new TimeDiscretizationFromArray(VOLATILITY_BUCKETS), volatility, false);
 
         // Create a correlation model
-        LIBORCorrelationModel correlationModel = new LIBORCorrelationModelExponentialDecay(simulationTimes, liborPeriodDiscretization, numberOfFactors, 0.05, false);
+        LIBORCorrelationModel correlationModel = new LIBORCorrelationModelExponentialDecay(processTimes, liborPeriodDiscretization, numberOfFactors, 0.05, false);
 
         // Create a covariance model
-        AbstractLIBORCovarianceModelParametric covarianceModelParametric = new LIBORCovarianceModelFromVolatilityAndCorrelation(simulationTimes, liborPeriodDiscretization, volatilityModel, correlationModel);
+        AbstractLIBORCovarianceModelParametric covarianceModelParametric = new LIBORCovarianceModelFromVolatilityAndCorrelation(processTimes, liborPeriodDiscretization, volatilityModel, correlationModel);
 
         // Blend the local volatility with the supplied displacement parameter.
         AbstractLIBORCovarianceModelParametric covarianceModelBlended = new BlendedLocalVolatilityModel(new RandomVariableFromArrayFactory(), covarianceModelParametric, displacementParameter, false);
@@ -217,7 +214,22 @@ public class ModelFactory {
          */
         final LIBORMarketModel liborMarketModel = new LIBORMarketModelFromCovarianceModel(
                 liborPeriodDiscretization, curveModel, forwardCurve, discountCurve,
-                new RandomVariableFromArrayFactory(), covarianceModelBlended, calibrationItems, properties);
+                new RandomVariableFromArrayFactory(), covarianceModelBlended, calibrationItems, properties) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public RandomVariable getNumeraire(MonteCarloProcess process, double time) throws CalculationException {
+                RandomVariable numeraire = super.getNumeraire(process, time);
+                if (time <= 0.0 || getDiscountCurve() == null) {
+                    return numeraire;
+                }
+                // finmath 6.0.19 matches discount factors on the LIBOR grid and interpolates
+                // log discounts in between. Match the actual curve at each observation instead.
+                // This spot model has N(0) = 1 and equally weighted paths.
+                double discount = getDiscountCurve().getDiscountFactor(getAnalyticModel(), time);
+                return numeraire.mult(numeraire.invert().getAverage() / discount);
+            }
+        };
 
         final EulerSchemeFromProcessModel process = new EulerSchemeFromProcessModel(liborMarketModel, brownianMotion);
 

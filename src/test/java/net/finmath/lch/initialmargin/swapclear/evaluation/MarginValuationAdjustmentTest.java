@@ -27,8 +27,11 @@ import net.finmath.lch.initialmargin.simulation.modeldata.StochasticCurve;
 import net.finmath.lch.initialmargin.simulation.modeldata.ZeroRateModel;
 import net.finmath.lch.initialmargin.simulation.scenarios.ScenarioFactory.Simulation;
 import net.finmath.lch.initialmargin.swapclear.aggregationscheme.SchemeStorage.Currency;
+import net.finmath.lch.initialmargin.swapclear.aggregationscheme.SchemeStorage.CurveName;
 import net.finmath.lch.initialmargin.swapclear.evaluation.MarginValuationAdjustment.InitialMargin;
 import net.finmath.lch.initialmargin.swapclear.evaluation.MarginValuationAdjustment.MarginProfile;
+import net.finmath.lch.initialmargin.swapclear.libormodels.ModelFactory;
+import net.finmath.lch.initialmargin.swapclear.products.LchSwap;
 import net.finmath.lch.initialmargin.swapclear.products.LocalPortfolio;
 import net.finmath.lch.initialmargin.swapclear.products.components.LchNotionalFromConstant;
 import net.finmath.lch.initialmargin.swapclear.products.components.LchSwapLeg;
@@ -69,6 +72,30 @@ public class MarginValuationAdjustmentTest {
             Files.writeString(parameters, invalid);
             assertThrows(IllegalArgumentException.class,
                     () -> MarginValuationAdjustment.loadSimulation(history, maturity, calendar, parameters));
+        }
+    }
+
+    @Test
+    public void spotFundingMatchesTheSuppliedCurveBetweenQuarterlyFixings() throws Exception {
+        LocalDateTime start = LocalDate.of(2025, 11, 3).atStartOfDay();
+        StochasticCurve curve = new StochasticCurve();
+        curve.addRate(30.0 / 365, new Scalar(0.01));
+        curve.addRate(0.25, new Scalar(0.02));
+        curve.addRate(0.50, new Scalar(0.045));
+        var history = new HistoricalZeroRateSource(new TreeMap<>(java.util.Map.of(start, curve)));
+        for (double volatility : new double[] {0.0, 0.015}) {
+            var simulation = ModelFactory.getModel(CurveName.EUR_EURIBOR_3M, start.toLocalDate().plusDays(135),
+                    2.0, new BusinessdayCalendarExcludingTARGETHolidays(), history, new double[] {volatility}, 0.5);
+            var cost = integrate(List.of(start, start.plusDays(30)), simulation, 0.0, date -> new Scalar(10_000));
+            assertEquals(-10_000 * Math.expm1(-0.01 * 30 / 365), cost.getAverage(), 1E-8);
+
+            double time = 135.0 / 365;
+            double rate = 0.02 + (0.045 - 0.02) * (time - 0.25) / 0.25;
+            RandomVariable discount = simulation.getNumeraire(time).invert();
+            assertEquals(Math.exp(-rate * time), discount.getAverage(), 1E-13);
+            if (volatility > 0.0) {
+                assertTrue(discount.getVariance() > 0.0);
+            }
         }
     }
 
@@ -167,7 +194,7 @@ public class MarginValuationAdjustmentTest {
     }
 
     @Test
-    public void allFourValuationsFundTheSameSingleWeekendIntervalWithRealCouponRisk() throws Exception {
+    public void allFourValuationsFundTheSameWeekendIntervalForAReceiverOnlySwap() throws Exception {
         var calendar = new BusinessdayCalendarExcludingTARGETHolidays();
         var history = new TreeMap<LocalDateTime, StochasticCurve>();
         for (LocalDateTime date = FRIDAY; history.size() < 2505; date = date.minusDays(1)) {
@@ -180,7 +207,12 @@ public class MarginValuationAdjustmentTest {
             }
         }
         var model = new ZeroRateModel(new HistoricalZeroRateSource(history), calendar);
-        var portfolio = coupons(leg(FRIDAY, FRIDAY.plusDays(3)));
+        var receiver = leg(FRIDAY, FRIDAY.plusDays(3));
+        var swap = new LchSwap(Currency.EUR, CurveName.EUR_EURIBOR_3M, receiver, null);
+        var portfolio = PortfolioFactory.getSwapPortfolio(swap).getLocalPortfolio(Currency.EUR);
+        assertEquals(List.of(receiver), portfolio.getSwaps());
+        assertEquals(3.0 / 365, swap.getLastPaymentDate(), 0.0);
+        assertEquals(swap.getLastPaymentDate(), portfolio.getLastPaymentDate(), 0.0);
         List<Double> times = new ArrayList<>();
         var flat = simulation(FRIDAY, t -> {
             times.add(t);

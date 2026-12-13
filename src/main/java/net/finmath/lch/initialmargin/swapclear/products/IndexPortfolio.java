@@ -24,7 +24,9 @@ public class IndexPortfolio {
 
     public void addSwap(LchSwap swap) {
         if (currency.equals(swap.getLchCurrency()) && curveName.equals(swap.getCurveName())) {
-            indexPortfolio.add(swap.getLegPayer());
+            if (swap.getLegPayer() != null) {
+                indexPortfolio.add(swap.getLegPayer());
+            }
             indexPortfolio.add(swap.getLegReceiver());
         }
     }

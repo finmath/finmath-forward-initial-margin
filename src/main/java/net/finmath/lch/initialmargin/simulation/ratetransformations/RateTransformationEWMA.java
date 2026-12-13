@@ -11,12 +11,11 @@ import net.finmath.stochastic.RandomVariable;
 import net.finmath.stochastic.Scalar;
 
 /**
- * A transformation method to calculate the dispersion of a rate time series based on an exponential weighted moving average.
- * The EWMA is an iterative formula and requires a ‘seed volatility’ (classic standard deviation) to begin the series.
- * The sample variance of the first seed-period observations is calculated
- * separately on each path and assigned to the first observation. Recursion then
- * starts at the second observation. This historical initialization convention is
- * retained; it is not a causal estimate for the first seed-period dates.
+ * Calculates the pathwise EWMA dispersion of a return series.
+ * The first variance is the larger of the seed window's sample variance
+ * and the first return's contribution to an EWMA update. Recursion starts
+ * at the second return. The seed uses the full initial window, so the early
+ * dispersions are retrospective estimates.
  *
  * @author Raphael Prandtl
  */
@@ -51,7 +50,6 @@ public class RateTransformationEWMA extends AbstractRateTransformation {
             throw new CalculationException("volatilitySeedPeriod can't be greater than number of available rates.");
         }
 
-        // "Plant" volatility seed at the beginning of the data set
         NavigableMap<LocalDateTime, RandomVariable> ewmaData = new TreeMap<>();
         List<LocalDateTime> dates = new ArrayList<>(primaryData.keySet());
         RandomVariable firstObservation = primaryData.get(dates.get(0));
@@ -69,13 +67,13 @@ public class RateTransformationEWMA extends AbstractRateTransformation {
             RandomVariable deviation = primaryData.get(dates.get(i)).sub(firstObservation).sub(shiftedMean);
             squaredDeviations = squaredDeviations.add(deviation.squared());
         }
-        RandomVariable volatilitySeed = squaredDeviations.div(volatilitySeedPeriod - 1);
-
-        ewmaData.put(dates.get(0), volatilitySeed.sqrt());
-
-        // EWMA Transformation based on volatility seed
+        // Every later variance includes (1 - decay) * return^2. Apply the same
+        // lower bound at the first date so nearly constant drift cannot produce
+        // an unbounded standardized return when the sample variance vanishes.
         double oneMinusDecayFactor = 1.0 - decayFactor;
-        RandomVariable previousDispersionSquared = volatilitySeed;
+        RandomVariable sampleVariance = squaredDeviations.div(volatilitySeedPeriod - 1);
+        RandomVariable previousDispersionSquared = sampleVariance.floor(firstObservation.squared().mult(oneMinusDecayFactor));
+        ewmaData.put(dates.get(0), previousDispersionSquared.sqrt());
 
         for (int i = 1; i < primaryData.size(); i++) {
             LocalDateTime currentDate = dates.get(i);
