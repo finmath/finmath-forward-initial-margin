@@ -6,14 +6,14 @@
 	<artifactId>finmath-forward-initial-margin</artifactId>
 	<version>0.5.1-SNAPSHOT</version>
 	<name>finmath-forward-initial-margin</name>
-	<description>Calculate the forward initial margin (MVA) for generic products / generic models.</description>
+	<description>Forward initial margin and margin valuation adjustment for simulated portfolios.</description>
 
 	<properties>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<src.main.java.dir>src/main/java</src.main.java.dir>
 		<src.test.java.dir>src/test/java</src.test.java.dir>
 		<junit.version>5.6.2</junit.version>
-		<finmath-lib.version>6.0.18</finmath-lib.version>
+		<finmath-lib.version>6.0.19</finmath-lib.version>
 	</properties>
 
 	<developers>
@@ -131,6 +131,23 @@
 			<groupId>com.google.guava</groupId>
 			<artifactId>guava</artifactId>
 			<version>29.0-jre</version>
+		</dependency>
+		<dependency>
+			<groupId>net.finmath</groupId>
+			<artifactId>finmath-lib-plot-extensions</artifactId>
+			<version>0.4.5</version>
+			<optional>true</optional>
+		</dependency>
+		<dependency>
+			<groupId>org.apache.poi</groupId>
+			<artifactId>poi-ooxml</artifactId>
+			<version>5.2.3</version>
+		</dependency>
+		<dependency>
+			<groupId>junit</groupId>
+			<artifactId>junit</artifactId>
+			<version>4.13.1</version>
+			<scope>test</scope>
 		</dependency>
 	</dependencies>
 

@@ -259,3 +259,13 @@ $RECYCLE.BIN/
 
 
 # End of https://www.gitignore.io/api/git,java,linux,maven,macos,windows,eclipse,intellij
+
+# Local PAIRS inputs and research output
+/market-data/
+/marketdata/
+/results/
+*.xlsx
+*.xlsm
+*.xls
+/spreadsheets/*.csv
+*.local.properties
